@@ -1,0 +1,70 @@
+workflows:
+  dopamine-build:
+    name: Dopamine Build
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      vars:
+        BASEDIR: "$CM_BUILD_DIR"
+        THEOS: "$CM_BUILD_DIR/theos"
+    scripts:
+      - name: Checkout submodules
+        script: |
+          set -e
+          git submodule update --init --recursive
+      - name: Install tools and GNU Make
+        script: |
+          set -e
+          brew install make libarchive openssl ldid coreutils findutils gnu-sed zstd xz
+          echo "PATH=$(brew --prefix make)/libexec/gnubin:$PATH" >> $CM_ENV
+      - name: Install THEOS and SDK
+        script: |
+          set -e
+          set -x
+          rm -rf "$THEOS"
+          git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          mkdir -p "$THEOS/sdks"
+          SDK_URL=$(curl -sL https://api.github.com/repos/theos/sdks/releases/latest | grep -oE "https://[^\"]*iPhoneOS16\.5\.sdk\.tar\.(xz|zst|gz)" | head -n 1)
+          if [ -z "$SDK_URL" ]; then
+            SDK_URL="https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz"
+          fi
+          curl -fL "$SDK_URL" -o "$THEOS/sdks/sdk.tar"
+          tar -xf "$THEOS/sdks/sdk.tar" -C "$THEOS/sdks"
+          rm -f "$THEOS/sdks/sdk.tar"
+          ls -la "$THEOS/sdks"
+      - name: Build and install trustcache
+        script: |
+          set -e
+          set -x
+          git clone https://github.com/CRKatri/trustcache "$CM_BUILD_DIR/trustcache_src"
+          cd "$CM_BUILD_DIR/trustcache_src"
+          export CFLAGS="$CFLAGS -I$(brew --prefix openssl)/include -arch arm64"
+          export LDFLAGS="$LDFLAGS -L$(brew --prefix openssl)/lib -arch arm64"
+          gmake -j$(sysctl -n hw.logicalcpu) OPENSSL=1
+          sudo mkdir -p /opt/procursus/bin
+          sudo cp trustcache /opt/procursus/bin/
+      - name: Set environment variables
+        script: |
+          set -e
+          T2=$(TZ=UTC-2 date +'%Y%m%d_%H%M%S')
+          TS=$(date -j -f "%Y%m%d_%H%M%S" "${T2}" +%s)
+          SHASH=$(git rev-parse --short HEAD)
+          echo "ctime=${T2}" >> $CM_ENV
+          echo "ctimestamp=${TS}" >> $CM_ENV
+          echo "shorthash=${SHASH}" >> $CM_ENV
+      - name: Download bootstraps
+        script: |
+          set -e
+          set -x
+          cd "$CM_BUILD_DIR/Application/Dopamine/Resources"
+          chmod +x download_bootstraps.sh
+          ./download_bootstraps.sh
+      - name: Build Dopamine IPA
+        script: |
+          set -e
+          set -x
+          cd "$CM_BUILD_DIR"
+          gmake -j$(sysctl -n hw.logicalcpu) NIGHTLY=1
+    artifacts:
+      - Application/Dopamine.ipa
